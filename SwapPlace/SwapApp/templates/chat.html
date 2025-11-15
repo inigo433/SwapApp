@@ -1,0 +1,253 @@
+{% extends 'base.html' %}
+{% load static %}
+
+{% block title %}Chats - SwapPlace{% endblock %}
+
+{% block content %}
+<style>
+#calificacionOverlay {
+    display: none;
+    position: fixed;
+    top: 0; left: 0;
+    width: 100%; height: 100%;
+    background: rgba(0,0,0,0.6);
+    z-index: 3000;
+    justify-content: center;
+    align-items: center;
+    backdrop-filter: blur(4px);
+}
+
+.calificacion-card {
+    background: #fff;
+    border-radius: 12px;
+    padding: 25px;
+    width: 350px;
+    position: relative;
+    box-shadow: 0 5px 20px rgba(0,0,0,0.2);
+    animation: aparecer 0.3s ease;
+}
+
+@keyframes aparecer {
+    from {opacity: 0; transform: translateY(-20px);}
+    to {opacity: 1; transform: translateY(0);}
+}
+
+.btn-close {
+    position: absolute;
+    top: 10px;
+    right: 10px;
+}
+
+.stars {
+    font-size: 2.5rem;
+    cursor: pointer;
+}
+
+.star {
+    color: #ccc;
+    transition: color 0.2s, transform 0.2s;
+    margin: 0 5px;
+}
+
+.star:hover,
+.star.active,
+.star.selected {
+    color: #FFD700;
+    transform: scale(1.2);
+}
+</style>
+
+<div class="row mt-4">
+  <!-- Lista de chats -->
+  <div class="col-md-4">
+    <h5>Chats</h5>
+    <div class="list-group">
+      {% for chat in chats %}
+        <a href="{% url 'chat_detalle' chat.id %}"
+           class="list-group-item list-group-item-action {% if chat.id == chat_seleccionado.id %}active{% endif %}">
+          {{ chat.trueque.producto.nombre }}
+          <div class="small text-muted">Iniciado: {{ chat.creado|date:"d/m/Y H:i" }}</div>
+        </a>
+      {% empty %}
+        <div class="text-muted">No tienes chats activos.</div>
+      {% endfor %}
+    </div>
+  </div>
+
+  <!-- Detalle del chat -->
+  <div class="col-md-8">
+    {% if chat_seleccionado %}
+      <div class="d-flex justify-content-between align-items-start mb-3">
+        <h5>
+          Chat con 
+          {% for u in chat_seleccionado.usuarios.all %}
+            {% if u != user %}{{ u.username }}{% endif %}
+          {% endfor %}
+        </h5>
+
+        <!-- Botones -->
+        <div class="btn-group">
+          <button id="btn-reportar" class="btn btn-outline-danger btn-sm">Reportar</button>
+          <button id="btn-calificar" class="btn btn-outline-warning btn-sm">Calificar</button>
+        </div>
+      </div>
+
+      <div id="chat-box" class="border rounded p-3 mb-3" style="height: 350px; overflow-y: auto; background: #f9f9f9;">
+        {% for mensaje in chat_seleccionado.mensajes.all %}
+          <div class="{% if mensaje.autor == user %}text-end{% else %}text-start{% endif %}">
+            <div class="p-2 m-1 rounded {% if mensaje.autor == user %}bg-primary text-white{% else %}bg-light{% endif %}">
+              <strong>{{ mensaje.autor.username }}</strong>
+              <div>{{ mensaje.contenido }}</div>
+              <div class="small text-muted">{{ mensaje.fecha|date:"d/m/Y H:i" }}</div>
+            </div>
+          </div>
+        {% empty %}
+          <p class="text-muted">No hay mensajes aún.</p>
+        {% endfor %}
+      </div>
+
+      <form id="chat-form" method="post" action="{% url 'api_send_message' chat_seleccionado.id %}">
+        {% csrf_token %}
+        <div class="input-group">
+          <input type="text" id="mensaje" name="mensaje" maxlength="500" class="form-control" placeholder="Escribe tu mensaje...">
+          <button type="submit" class="btn btn-primary">Enviar</button>
+        </div>
+      </form>
+    {% else %}
+      <div class="text-muted">Selecciona un chat para comenzar a conversar.</div>
+    {% endif %}
+  </div>
+</div>
+
+<!-- Overlay de calificación -->
+<div id="calificacionOverlay">
+  <div class="calificacion-card">
+    <button id="cerrarCalif" class="btn-close"></button>
+    <h4 class="mb-3 text-center">Calificar usuario</h4>
+    <p class="text-center mb-2">Selecciona tu calificación:</p>
+    <div class="stars text-center mb-3">
+      <span class="star" data-value="1">★</span>
+      <span class="star" data-value="2">★</span>
+      <span class="star" data-value="3">★</span>
+      <span class="star" data-value="4">★</span>
+      <span class="star" data-value="5">★</span>
+    </div>
+    <div id="errorMsg" class="text-danger small text-center mt-2" style="display:none;">⚠️ Debes seleccionar una estrella</div>
+    <button id="enviarCalif" class="btn btn-warning mt-3 w-100 fw-bold">Enviar Calificación</button>
+  </div>
+</div>
+
+<!-- Toast (notificación lateral) -->
+<div class="toast-container position-fixed top-0 end-0 p-3" style="z-index: 2000;">
+  <div id="toastSwap" class="toast align-items-center text-bg-success border-0" role="alert">
+    <div class="d-flex">
+      <div class="toast-body" id="toastMessage">Acción completada</div>
+      <button type="button" class="btn-close btn-close-white me-2 m-auto" data-bs-dismiss="toast" aria-label="Cerrar"></button>
+    </div>
+  </div>
+</div>
+
+<script>
+const csrftoken = document.querySelector('[name=csrfmiddlewaretoken]').value;
+
+// ------------------- Toast -------------------
+function mostrarToast(mensaje, tipo = 'success') {
+    const toastEl = document.getElementById('toastSwap');
+    const toastMsg = document.getElementById('toastMessage');
+    toastMsg.innerText = mensaje;
+    toastEl.className = `toast align-items-center text-bg-${tipo} border-0`;
+    const toast = new bootstrap.Toast(toastEl);
+    toast.show();
+}
+
+// ------------------- Enviar mensaje (JSON) -------------------
+const chatForm = document.getElementById('chat-form');
+const mensajeInput = document.getElementById('mensaje');
+const chatBox = document.getElementById('chat-box');
+
+chatForm?.addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const texto = mensajeInput.value.trim();
+    if (!texto) return;
+
+    try {
+        const resp = await fetch(chatForm.action, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                'X-CSRFToken': csrftoken
+            },
+            body: JSON.stringify({ texto: texto })
+        });
+        const data = await resp.json();
+        if (data.ok) {
+            const msgDiv = document.createElement('div');
+            msgDiv.classList.add('text-end');
+            msgDiv.innerHTML = `
+                <div class="p-2 m-1 rounded bg-primary text-white">
+                    <strong>Tú</strong>
+                    <div>${data.mensaje.contenido}</div>
+                    <div class="small text-light">${data.mensaje.fecha}</div>
+                </div>
+            `;
+            chatBox.appendChild(msgDiv);
+            chatBox.scrollTop = chatBox.scrollHeight;
+            mensajeInput.value = '';
+        } else {
+            mostrarToast(data.error || 'Error al enviar el mensaje', 'danger');
+        }
+    } catch (error) {
+        mostrarToast('Error al conectar con el servidor', 'danger');
+    }
+});
+
+// ------------------- Reportar -------------------
+document.getElementById('btn-reportar')?.addEventListener('click', () => {
+    mostrarToast(
+        'El equipo de soporte de Swap Place estará revisando su conversación en busca de la razón del reporte. ' +
+        'Recibirá la noticia de este caso en las próximas 72 hrs. Gracias por preferir SwapPlace.',
+        'danger'
+    );
+});
+
+// ------------------- Calificación -------------------
+const overlay = document.getElementById('calificacionOverlay');
+const btnCalificar = document.getElementById('btn-calificar');
+const cerrarCalif = document.getElementById('cerrarCalif');
+const enviarCalif = document.getElementById('enviarCalif');
+const errorMsg = document.getElementById('errorMsg');
+const stars = document.querySelectorAll('.star');
+let calificacion = 0;
+
+btnCalificar.addEventListener('click', () => {
+    overlay.style.display = 'flex';
+    calificacion = 0;
+    stars.forEach(s => s.classList.remove('selected'));
+    errorMsg.style.display = 'none';
+});
+
+cerrarCalif.addEventListener('click', () => {
+    overlay.style.display = 'none';
+    mostrarToast('Calificación no guardada', 'secondary');
+});
+
+stars.forEach((star, index) => {
+    star.addEventListener('click', () => {
+        calificacion = index + 1;
+        stars.forEach(s => s.classList.remove('selected'));
+        for (let i = 0; i <= index; i++) stars[i].classList.add('selected');
+        errorMsg.style.display = 'none';
+    });
+});
+
+enviarCalif.addEventListener('click', async () => {
+    if (calificacion < 1) {
+        errorMsg.style.display = 'block';
+        return;
+    }
+    overlay.style.display = 'none';
+    mostrarToast(`Calificación enviada: ${calificacion} ⭐`, 'success');
+});
+</script>
+
+{% endblock %}
